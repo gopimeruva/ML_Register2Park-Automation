@@ -1,0 +1,12 @@
+{
+  "name": "register2park-automation",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "start": "node register2park.js"
+  },
+  "dependencies": {
+    "nodemailer": "^6.9.14",
+    "playwright": "^1.45.0"
+  }
+}
