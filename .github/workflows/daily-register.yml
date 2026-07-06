@@ -1,0 +1,46 @@
+name: Daily Register2Park Vehicle Registration
+
+on:
+  schedule:
+    # GitHub cron uses UTC.
+    # 02:00 UTC = 9 PM Central during daylight savings.
+    # 03:00 UTC = 9 PM Central during standard time.
+    # Script itself checks America/Chicago hour and only runs at 9 PM.
+    - cron: "0 2,3 * * *"
+
+  workflow_dispatch:
+
+jobs:
+  register-vehicle:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Playwright browser
+        run: npx playwright install --with-deps chromium
+
+      - name: Register vehicle
+        env:
+          RUN_ONLY_AT_9PM_CHICAGO: "true"
+
+          R2P_URL: ${{ secrets.R2P_URL }}
+          R2P_APARTMENT: ${{ secrets.R2P_APARTMENT }}
+          R2P_MAKE: ${{ secrets.R2P_MAKE }}
+          R2P_MODEL: ${{ secrets.R2P_MODEL }}
+          R2P_LICENSE_PLATE: ${{ secrets.R2P_LICENSE_PLATE }}
+
+          EMAIL_USER: ${{ secrets.EMAIL_USER }}
+          EMAIL_APP_PASSWORD: ${{ secrets.EMAIL_APP_PASSWORD }}
+          EMAIL_TO: ${{ secrets.EMAIL_TO }}
+        run: npm start
