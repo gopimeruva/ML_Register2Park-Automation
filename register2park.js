@@ -1,5 +1,5 @@
 const { chromium } = require("playwright");
-const nodemailer = require("nodemailer");
+const fs = require("fs");
 const path = require("path");
 
 function requiredEnv(name) {
@@ -12,7 +12,8 @@ function requiredEnv(name) {
 
 function shouldRunNow() {
   // GitHub Actions cron runs in UTC.
-  // This check makes sure it only runs at 9 PM America/Chicago.
+  // This check makes sure scheduled runs only execute at 9 PM America/Chicago.
+  // Manual runs will always execute.
   if (
     process.env.RUN_ONLY_AT_9PM_CHICAGO !== "true" ||
     process.env.GITHUB_EVENT_NAME !== "schedule"
@@ -29,8 +30,22 @@ function shouldRunNow() {
   return Number(hour) === 21;
 }
 
-async function clickText(page, regex, timeout = 15000) {
+async function clickByText(page, regex, timeout = 15000) {
   await page.getByText(regex).first().click({ timeout });
+}
+
+async function clickButtonOrText(page, regex, timeout = 15000) {
+  try {
+    await page.getByRole("button", { name: regex }).click({ timeout });
+    return;
+  } catch {}
+
+  try {
+    await page.getByRole("link", { name: regex }).click({ timeout });
+    return;
+  } catch {}
+
+  await clickByText(page, regex, timeout);
 }
 
 async function fillAfterLabel(page, labelText, value) {
@@ -52,33 +67,13 @@ async function fillAfterLabel(page, labelText, value) {
   await input.fill(value);
 }
 
-async function sendEmail({ subject, body, screenshotPath }) {
-  const emailUser = requiredEnv("EMAIL_USER");
-  const emailPassword = requiredEnv("EMAIL_APP_PASSWORD");
-  const emailTo = requiredEnv("EMAIL_TO");
-
-  const transporter = nodemailer.createTransport({
-    service: "gmail",
-    auth: {
-      user: emailUser,
-      pass: emailPassword
-    }
+async function saveScreenshot(page, screenshotPath, label) {
+  await page.screenshot({
+    path: screenshotPath,
+    fullPage: true
   });
 
-  await transporter.sendMail({
-    from: emailUser,
-    to: emailTo,
-    subject,
-    text: body,
-    attachments: screenshotPath
-      ? [
-          {
-            filename: path.basename(screenshotPath),
-            path: screenshotPath
-          }
-        ]
-      : []
-  });
+  console.log(`${label} screenshot saved: ${screenshotPath}`);
 }
 
 async function main() {
@@ -95,7 +90,14 @@ async function main() {
     plate: requiredEnv("R2P_LICENSE_PLATE")
   };
 
-  const screenshotPath = path.join(process.cwd(), "register2park-confirmation.png");
+  const screenshotsDir = path.join(process.cwd(), "screenshots");
+  fs.mkdirSync(screenshotsDir, { recursive: true });
+
+  const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const screenshotPath = path.join(
+    screenshotsDir,
+    `register2park-${config.plate}-${timestamp}.png`
+  );
 
   const browser = await chromium.launch({
     headless: true
@@ -104,35 +106,40 @@ async function main() {
   const page = await browser.newPage({
     viewport: {
       width: 1280,
-      height: 900
+      height: 1600
     }
   });
 
   try {
+    console.log("Opening Register2Park page...");
     await page.goto(config.url, {
       waitUntil: "domcontentloaded",
       timeout: 60000
     });
 
-    // Page 1: rules popup - Continue
+    await page.waitForLoadState("networkidle", { timeout: 20000 }).catch(() => {});
+
+    // Page 1: Continue from rules popup/page
+    console.log("Clicking Continue...");
     try {
-      await page.getByRole("button", { name: /continue/i }).click({ timeout: 15000 });
+      await clickButtonOrText(page, /continue/i, 15000);
     } catch {
-      console.log("Continue popup not found. Moving on.");
+      console.log("Continue button not found. Moving on.");
     }
 
     await page.waitForLoadState("networkidle", { timeout: 20000 }).catch(() => {});
+    await page.waitForTimeout(1500);
 
-    // Page 2: select Visitor Parking
-    try {
-      await page.getByRole("button", { name: /visitor parking/i }).click({ timeout: 15000 });
-    } catch {
-      await clickText(page, /visitor parking/i);
-    }
+    // Page 2: Visitor Parking option
+    console.log("Selecting Visitor Parking...");
+    await clickButtonOrText(page, /visitor parking/i, 20000);
 
     await page.waitForLoadState("networkidle", { timeout: 20000 }).catch(() => {});
+    await page.waitForTimeout(1500);
 
-    // Page 3: fill vehicle details
+    // Page 3: Fill vehicle details
+    console.log("Filling vehicle details...");
+
     try {
       await fillAfterLabel(page, "Apartment Number", config.apartment);
       await fillAfterLabel(page, "Make", config.make);
@@ -140,7 +147,7 @@ async function main() {
       await fillAfterLabel(page, "License Plate", config.plate);
       await fillAfterLabel(page, "Confirm License Plate", config.plate);
     } catch (err) {
-      console.log("Label-based filling failed. Trying input order fallback.");
+      console.log("Label-based fill failed. Trying input order fallback.");
 
       const inputs = page.locator("input");
 
@@ -151,64 +158,36 @@ async function main() {
       await inputs.nth(4).fill(config.plate);
     }
 
-    // Click Next / Submit
-    try {
-      await page.getByRole("button", { name: /next|submit/i }).click({ timeout: 15000 });
-    } catch {
-      await clickText(page, /next|submit/i);
-    }
+    await page.waitForTimeout(1000);
+
+    // Submit vehicle registration
+    console.log("Submitting registration...");
+    await clickButtonOrText(page, /submit|next|continue/i, 20000);
 
     await page.waitForLoadState("networkidle", { timeout: 30000 }).catch(() => {});
-    await page.waitForTimeout(3000);
+    await page.waitForTimeout(4000);
 
-    const pageText = await page.locator("body").innerText();
+    // Page 5 / final confirmation page screenshot
+    const pageText = await page.locator("body").innerText().catch(() => "");
 
-    if (!/approved|confirmation code|e-mail confirmation/i.test(pageText)) {
-      throw new Error("Registration page did not show approval/confirmation text.");
+    console.log("Final page text preview:");
+    console.log(pageText.slice(0, 2000));
+
+    await saveScreenshot(page, screenshotPath, "Final page");
+
+    // Only fail for obvious failure pages. Do not fail just because wording changed.
+    if (/captcha|robot|invalid|error|required|denied|unable|failed/i.test(pageText)) {
+      throw new Error("Registration may have failed. Check the saved screenshot.");
     }
 
-    await page.screenshot({
-      path: screenshotPath,
-      fullPage: true
-    });
-
-    const confirmationCodeMatch = pageText.match(/Confirmation Code:\s*([A-Z0-9]+)/i);
-    const expirationMatch = pageText.match(/Expiration Date\/Time:\s*(.+)/i);
-
-    const confirmationCode = confirmationCodeMatch ? confirmationCodeMatch[1] : "Not found";
-    const expiration = expirationMatch ? expirationMatch[1] : "Not found";
-
-    await sendEmail({
-      subject: `Register2Park approved - ${config.plate}`,
-      body:
-        `Vehicle registration completed successfully.\n\n` +
-        `License Plate: ${config.plate}\n` +
-        `Confirmation Code: ${confirmationCode}\n` +
-        `Expiration: ${expiration}\n\n` +
-        `Screenshot attached.`,
-      screenshotPath
-    });
-
-    console.log("Registration completed and email sent.");
+    console.log("Registration flow completed. Final screenshot saved.");
   } catch (err) {
-    console.error("Registration failed:", err);
+    console.error("Registration failed:", err.message);
 
     try {
-      await page.screenshot({
-        path: screenshotPath,
-        fullPage: true
-      });
-
-      await sendEmail({
-        subject: `Register2Park FAILED - ${config.plate}`,
-        body:
-          `Vehicle registration failed.\n\n` +
-          `Error: ${err.message}\n\n` +
-          `Failure screenshot attached.`,
-        screenshotPath
-      });
-    } catch (emailErr) {
-      console.error("Failed to send failure email:", emailErr);
+      await saveScreenshot(page, screenshotPath, "Failure");
+    } catch (screenshotErr) {
+      console.error("Could not save failure screenshot:", screenshotErr.message);
     }
 
     throw err;

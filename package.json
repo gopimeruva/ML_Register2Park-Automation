@@ -6,7 +6,7 @@
     "start": "node register2park.js"
   },
   "dependencies": {
-    "nodemailer": "^6.9.14",
+    "nodemailer": "^9.0.3",
     "playwright": "^1.45.0"
   }
 }
